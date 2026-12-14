@@ -1,0 +1,243 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import { holdsCompaction } from '../hooks/register'
+
+type World = {
+  tokens: number
+  compactWindow?: number
+  skip?: string
+  submits: { text: string; plugin: boolean }[]
+  userContext: (readonly string[] | undefined)[]
+  compacts: (string | undefined)[]
+  writes: Record<string, string>
+  toasts: string[]
+  clock: ReturnType<typeof mock.clock>
+}
+
+// The engine beneath the plugin: usage, files, compaction and prompts, all in memory.
+function world(on: On, tokens: number, compactWindow?: number, store?: Record<string, unknown>): World {
+  const clock = mock.clock(on, { now: 1_000 })
+  const w: World = { tokens, compactWindow, submits: [], userContext: [], compacts: [], writes: {}, toasts: [], clock }
+  mock.store(on, store)
+  on('session.usage', (_, e) => ({
+    value: {
+      startedAt: 0,
+      rateLimits: [],
+      context: {
+        tokens: w.tokens,
+        window: 1_000_000,
+        ...(e.breakdown === undefined
+          ? {}
+          : { breakdown: { rawMaxTokens: w.compactWindow ?? 1_000_000 } as never }),
+      },
+    },
+  }))
+  on('session.id', () => ({ value: 'abcdef1234567890' }))
+  on('session.root', () => ({ value: '/proj' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.write', (_, e) => {
+    w.writes[e.path] = e.text
+    return { value: undefined }
+  })
+  on('session.compact', (_, e) => {
+    w.compacts.push(e.instructions)
+    if (w.skip !== undefined) return { skip: w.skip }
+    return {
+      messages: [
+        { role: 'user', text: 'Done: shipped the mod. Next: ticket 6.', toolUses: [] },
+        { role: 'user', text: 'kept tail', toolUses: [] },
+      ],
+      tokensBefore: w.tokens,
+      tokensAfter: 20_000,
+    }
+  })
+  on('prompt.submit', (_, e) => {
+    const plugin = e.origin.kind === 'plugin'
+    w.submits.push({ text: e.text, plugin })
+    if (!plugin) w.userContext.push(e.context)
+    return { text: e.text, context: e.context }
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('ui.toast', (_, e) => {
+    w.toasts.push(String((e as { text?: unknown }).text ?? e))
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: {} }) as never)
+  return w
+}
+
+const turn = (answer: string) => ({ answer, durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' as const })
+
+// Lets the delayed compaction run.
+async function after(w: World): Promise<void> {
+  await w.clock.advance(1_500)
+  await w.clock.settle()
+}
+
+const HANDOFF = '/proj/.handoffs/handoff-abcdef12.md'
+
+test('a TICKET DONE line compacts with no turn of its own and saves the summary as the handoff', async ($, on) => {
+  const w = world(on, 150_000)
+
+  await $.turn.complete(turn('All done.\n\n**TICKET DONE #5: shipped the mod**'))
+  await after(w)
+
+  // Nothing in the transcript: no prompt of its own, no toast.
+  expect(w.submits).toHaveLength(0)
+  expect(w.toasts).toHaveLength(0)
+
+  expect(w.compacts).toHaveLength(1)
+  expect(w.compacts[0]).toContain('TICKET DONE #5: shipped the mod')
+  expect(w.compacts[0]).toContain('Decisions')
+  expect(w.writes['/proj/.handoffs/.gitignore']).toBe('*\n')
+  expect(w.writes[HANDOFF]).toContain('TICKET DONE #5: shipped the mod')
+  expect(w.writes[HANDOFF]).toContain('Done: shipped the mod. Next: ticket 6.')
+  expect(w.writes[HANDOFF]).not.toContain('kept tail')
+
+  // The summary is the context already: nothing rides along with the next prompt.
+  await $.prompt.submit({ text: 'next ticket', wait: false, origin: { kind: 'composer' } as never })
+  expect(w.userContext.at(-1) ?? []).toHaveLength(0)
+})
+
+test('a vetoed compaction writes no handoff and says why', async ($, on) => {
+  const w = world(on, 150_000)
+  w.skip = 'a PreCompact hook blocked it'
+
+  await $.turn.complete(turn('TICKET DONE #5: shipped'))
+  await after(w)
+
+  expect(w.writes[HANDOFF]).toBeUndefined()
+  expect(w.toasts.join('\n')).toContain('a PreCompact hook blocked it')
+})
+
+test('a finished ticket below the floor does nothing, and does not fire later', async ($, on) => {
+  const w = world(on, 50_000)
+
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 7' } as never)
+  await $.turn.complete(turn('Closed it.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+
+  // Later the context grows past the floor, but that close belonged to the earlier turn.
+  w.tokens = 150_000
+  await $.turn.complete(turn('Working on the next one.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('the ceiling stays 50k under a smaller auto-compact window', async ($, on) => {
+  const w = world(on, 210_000, 250_000)
+
+  await $.turn.complete(turn('Still going.'))
+  await after(w)
+
+  expect(w.compacts[0]).toContain('context at 210k tokens')
+})
+
+test('a headless session (claude -p) is left alone', async ($, on) => {
+  const w = world(on, 300_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: false })
+  await $.turn.complete(turn('TICKET DONE #1: done'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('the configured ceiling holds when the window is larger', async ($, on) => {
+  const w = world(on, 210_000, 400_000)
+
+  await $.turn.complete(turn('Still going.'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('a second trigger while a compaction is pending does not compact twice', async ($, on) => {
+  const w = world(on, 300_000)
+
+  await $.turn.complete(turn('TICKET DONE #1: one'))
+  await $.turn.complete(turn('TICKET DONE #2: two'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(1)
+})
+
+const HOUR = 60 * 60 * 1000
+
+test('a plan build holds the ceiling until its ticket is done', async ($, on) => {
+  const w = world(on, 300_000, 250_000)
+
+  await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate', args: 'my-plan' } as never)
+  await $.turn.complete(turn('Batch 2 merged, starting batch 3.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+
+  // A worker closing a sub-issue is not this session's ticket.
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 41', agentId: 'worker-1' } as never)
+  await $.turn.complete(turn('Batch 3 merged.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+
+  await $.turn.complete(turn('ALL_TASKS_COMPLETE\n\nTICKET DONE #9: plan built'))
+  await after(w)
+  expect(w.compacts[0]).toContain('TICKET DONE #9: plan built')
+})
+
+test('a typed wrapper command naming plan-orchestrate starts a build', async ($, on) => {
+  const w = world(on, 300_000, 250_000)
+
+  await $.prompt.submit({
+    text: '/ralph-wiggum:loop "plan-orchestrate my-plan"',
+    command: { name: 'ralph-wiggum:loop', args: '"plan-orchestrate my-plan"' },
+    wait: false,
+    origin: { kind: 'composer' },
+  } as never)
+  await $.turn.complete(turn('Batch 1 merged.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('a build not seen for 12 hours no longer holds', async ($, on) => {
+  const w = world(on, 300_000, 250_000, { 'build:abcdef1234567890': 1_000 - 13 * HOUR })
+
+  await $.turn.complete(turn('Still going.'))
+  await after(w)
+  expect(w.compacts[0]).toContain('context at 300k tokens')
+})
+
+test('mid-build, auto-compaction is held; /compact by hand and near the limit still run', async ($, on) => {
+  const w = world(on, 300_000, 250_000)
+  const compact = (trigger: 'auto' | 'manual', instructions: string) =>
+    $.session.compact({ trigger, messages: [], instructions })
+
+  // No build yet: auto-compaction runs.
+  expect('skip' in (await compact('auto', 'before'))).toBe(false)
+
+  await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate' } as never)
+  const held = await compact('auto', 'held')
+  expect(held.skip).toContain('HCF plan build')
+  expect('skip' in (await compact('manual', 'by hand'))).toBe(false)
+
+  // Near the model's limit a skipped compaction would fail the request: let it run.
+  w.tokens = 850_000
+  expect('skip' in (await compact('auto', 'near limit'))).toBe(false)
+  expect(w.compacts).toEqual(['before', 'by hand', 'near limit'])
+})
+
+test('which compactions a build holds', async () => {
+  // Claude Code's auto-compaction and its precompute, main conversation, mid-build.
+  expect(holdsCompaction('auto', undefined, true, 300_000, 1_000_000)).toBe(true)
+  expect(holdsCompaction('precompute', undefined, true, 300_000, 1_000_000)).toBe(true)
+  // Not a /compact typed by hand, nor this or another plugin's.
+  expect(holdsCompaction('manual', undefined, true, 300_000, 1_000_000)).toBe(false)
+  expect(holdsCompaction('plugin', undefined, true, 300_000, 1_000_000)).toBe(false)
+  // Not a worker's own context.
+  expect(holdsCompaction('auto', 'worker-1', true, 300_000, 1_000_000)).toBe(false)
+  // Not without a build, and not near the model's limit, where a skip fails the request.
+  expect(holdsCompaction('auto', undefined, false, 300_000, 1_000_000)).toBe(false)
+  expect(holdsCompaction('auto', undefined, true, 800_000, 1_000_000)).toBe(false)
+  expect(holdsCompaction('auto', undefined, true, 170_000, 200_000)).toBe(false)
+})

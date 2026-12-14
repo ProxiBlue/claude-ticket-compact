@@ -1,0 +1,17 @@
+{
+  "name": "ticket-compact",
+  "description": "ticket-compact: compact a Claude Code session between tickets, with a handoff file so nothing that matters is lost",
+  "owner": {
+    "name": "Lucas van Staden / Proxiblue"
+  },
+  "plugins": [
+    {
+      "name": "ticket-compact",
+      "source": "./",
+      "description": "Compacts a Claude Code session when a ticket is done or the context gets big, with a handoff file kept across the compaction",
+      "version": "0.6.0",
+      "license": "Apache-2.0",
+      "keywords": ["mod", "compact", "context", "tokens", "handoff", "usage-limits"]
+    }
+  ]
+}

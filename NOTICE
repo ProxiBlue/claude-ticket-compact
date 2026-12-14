@@ -1,0 +1,16 @@
+ticket-compact
+Copyright (c) 2026 Lucas van Staden / Proxiblue
+https://github.com/ProxiBlue/claude-ticket-compact
+
+This product includes software developed by
+Lucas van Staden / Proxiblue (https://www.proxiblue.com.au).
+
+------------------------------------------------------------------------
+
+This mod bundles no third-party source code. It runs alongside
+third-party software the consumer installs separately:
+
+  * Claude Code — Anthropic
+    https://claude.com/claude-code
+    The mod runs inside Claude Code's mods engine and is typed against
+    its `claude-code` declarations, which are not redistributed here.

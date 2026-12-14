@@ -1,0 +1,33 @@
+{
+  "name": "ticket-compact",
+  "version": "0.6.0",
+  "description": "Compacts a Claude Code session when a ticket is done or the context gets big: silently, saving the compaction summary as a handoff file.",
+  "author": {
+    "name": "Lucas van Staden / Proxiblue",
+    "url": "https://www.proxiblue.com.au"
+  },
+  "homepage": "https://github.com/ProxiBlue/claude-ticket-compact",
+  "repository": "https://github.com/ProxiBlue/claude-ticket-compact",
+  "license": "Apache-2.0",
+  "keywords": ["mod", "compact", "context", "tokens", "handoff", "usage-limits"],
+  "userConfig": {
+    "handoffDir": {
+      "type": "string",
+      "title": "Handoff folder",
+      "description": "Where handoff files go: relative to the project root, absolute, or ~/... The folder gets a .gitignore so handoffs stay out of git.",
+      "default": ".handoffs"
+    },
+    "ceilingK": {
+      "type": "number",
+      "title": "Context ceiling (k tokens)",
+      "description": "Hand off and compact when the context passes this many thousand tokens. Held 50k under the session's auto-compact window when that is smaller.",
+      "default": 250
+    },
+    "floorK": {
+      "type": "number",
+      "title": "Ticket floor (k tokens)",
+      "description": "A finished ticket only triggers a handoff from this many thousand tokens up.",
+      "default": 100
+    }
+  }
+}

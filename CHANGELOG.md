@@ -1,0 +1,41 @@
+# Changelog
+
+## 0.6.0 (2026-12-14)
+
+- Silent handoff. No turn of its own any more: the mod compacts with the handoff sections (Done, Decisions, Next, Open) as the summary instructions, and saves the summary as the handoff file. Nothing shows in the transcript, and the full-context handoff turn is no longer spent.
+- Nothing is handed back with the next prompt: the summary is the context already.
+- No toast on a normal compaction. A vetoed one still toasts why; a failed one sets a status line.
+- A trigger while a compaction is pending does not start a second one.
+- Tests: 12.
+
+## 0.5.0 (2026-12-11)
+
+- HCF plan builds compact per ticket only. From `plan-orchestrate` until the build's ticket is done (`gh issue close` or `TICKET DONE`), the ceiling trigger is off and Claude Code's auto-compaction is skipped for the main conversation. `/compact` by hand still runs; the hold gives way at 80% of the model's window; a build not seen for 12 hours is dropped.
+- A `gh issue close` inside a subagent no longer counts as this session's ticket.
+- Tests: 10 (the build hold, its end, the wrapper command, staleness, which compactions are held).
+
+## 0.4.0 (2026-12-11)
+
+- Default handoff folder `.handoffs` in the project root, which the mod gitignores. Replaces `.claude/handoffs`, a protected path where every write asked for approval.
+- `handoffDir` accepts `~/...`.
+- The ceiling stays 50k under the session's auto-compact window when that window is smaller, so the handoff runs before auto-compaction.
+- A closed ticket counts for its own turn only. It no longer fires a later turn once the context passes the floor.
+- A handoff turn that never started stops blocking after 15 minutes.
+- `TICKET DONE` is matched with markdown around it (bold, code, list marker).
+- Headless sessions (`claude -p`, cron jobs) are left alone: no next prompt to hand a handoff to.
+- Times come from the engine's clock (`$.clock.now()`), not `Date.now()`.
+- Tests (`claude plugin test .`): the full handoff flow, the floor, the ceiling under a smaller auto-compact window, headless runs.
+- First public release: Apache 2.0, marketplace file, README.
+
+## 0.3.0 (2026-12-10)
+
+- Settings: `handoffDir`, `ceilingK`, `floorK`.
+
+## 0.2.0 (2026-12-10)
+
+- Handoff before compaction: the mod asks for a handoff file (Done, Decisions with the reason given, Next, Open), compacts, then hands the file back with the next prompt.
+- A finished ticket only triggers from 100k. Ceiling lowered from 300k to 250k.
+
+## 0.1.0 (2026-12-10)
+
+- Guided compaction after `gh issue close`, a `TICKET DONE` line, or past 300k context.
