@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 (2026-12-15)
+
+- Compacts on a job switch, since tickets are rarely closed in the session that works them:
+  - a branch change by the main conversation's `git checkout` / `git switch` (branch read in the project root before and after the call; `git checkout -- file`, a same-branch call and a subagent's checkout do not count);
+  - `/next-job`, a new command: compacts right after it runs and saves the handoff file (the engine refuses a compaction inside the command's own run, so it runs on the settle timer).
+- Same rules as the other triggers: 100k floor, interactive sessions only, one compaction at a time, held mid HCF build until its ticket is closed.
+- Tests: 24.
+
 ## 0.7.0 (2026-12-15)
 
 - A ticket is done only when it is closed (`gh issue close` in the main conversation). A `TICKET DONE` line is no longer a trigger: a session wrote one after only planning a ticket and compacted mid-ticket.

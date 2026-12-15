@@ -20,12 +20,15 @@ Compacting by hand works, but I forget, and the model can't run `/compact` itsel
 
 At the end of each main turn the mod checks for a trigger:
 
-- the turn closed a GitHub issue (`gh issue close N`, in the main conversation), or
+- the turn closed a GitHub issue (`gh issue close N`, in the main conversation),
+- the turn switched jobs: the main conversation's `git checkout` or `git switch` changed the branch in the project root (`git checkout -- file` doesn't count, nor does a subagent's checkout), or
 - the context is past the ceiling (250k by default).
 
 A ticket is done only when it is closed. The model saying it is done ("TICKET DONE", "all tasks complete") is not a trigger: a session that only planned a ticket would otherwise compact in the middle of it.
 
-A finished ticket only counts once the context is at least 100k. Below that, the summary call costs more than it saves.
+Tickets are rarely closed in the session that works them, so a job switch compacts too, and the next job starts fresh. Switching jobs without a branch change? Type `/next-job`: it compacts right after the command and saves the handoff file. Below the floor or mid-build it says so and leaves the session alone.
+
+A finished ticket or job switch only counts once the context is at least 100k. Below that, the summary call costs more than it saves.
 
 When a trigger fires, the mod compacts the session silently, a moment after the turn ends:
 
@@ -41,7 +44,7 @@ Up to 0.5.0 the mod ran a visible handoff turn first. That turn re-read the whol
 A [HCF](https://github.com/markshust/hcf) plan build runs for many turns, and clearing its context part way loses the thread. So while a build runs, the mod holds compaction until the build's ticket is done:
 
 - A build starts with `plan-orchestrate`: a Skill call, a typed `/hcf:plan-orchestrate`, or a wrapper command that names it (`/ralph-wiggum:loop "plan-orchestrate <plan>"`).
-- While it runs, the ceiling trigger is off, and Claude Code's own auto-compaction (and its precompute) is skipped for the main conversation.
+- While it runs, the ceiling and job-switch triggers (and `/next-job`) are off, and Claude Code's own auto-compaction (and its precompute) is skipped for the main conversation.
 - It ends when its ticket is closed: `gh issue close N` in the main conversation. A finished build that is not closed yet is still held. Then the normal compaction and handoff run. A worker closing a sub-issue doesn't end it.
 - `/compact` typed by hand still runs, and so do workers' own compactions.
 - Near the model's limit (80% of the window) the hold gives way, because a skipped compaction there fails the request.

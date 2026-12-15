@@ -1,7 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 // Compact with a handoff, silently:
-// 1. A trigger fires at the end of a main turn: a ticket finished, or the context too big.
+// 1. A trigger fires at the end of a main turn: a ticket closed, a job switch, or the
+//    context too big. /next-job fires it at once.
 // 2. The mod compacts, asking for the summary in handoff sections. No turn of its own, so
 //    nothing shows in the transcript and no full-context turn is spent on it.
 // 3. The summary is saved as the handoff file; it is already the context, so nothing is
@@ -11,6 +12,14 @@ import type { EngineInterface, Register } from 'claude-code'
 // on the model's own word (Lucas 2026-12-15: a session wrote "TICKET DONE" after only
 // planning a ticket and compacted mid-ticket). Between closes, only the ceiling compacts.
 const CLOSE = /\bgh\s+issue\s+close\s+#?(\d+)/
+
+// A job switch also ends a job (Lucas 2026-12-15: tickets are rarely closed in the session
+// that works them; compact when we switch from job to job, so the new job starts fresh).
+// A switch is a branch change made by the main conversation's `git checkout` / `git switch`,
+// read before and after the call, so `git checkout -- file` and a same-branch call do not
+// count; or the /next-job command.
+const SWITCH = /\bgit\s+(?:-C\s+\S+\s+)?(?:checkout|switch)\b/
+const NEXT_JOB = 'next-job'
 
 // The ceiling stays this far under the session's auto-compact window, so the handoff runs
 // at the end of a turn before auto-compaction cuts in mid-turn without one.
@@ -50,14 +59,27 @@ export const handoffInstructions = (reason: string) =>
 const num = (v: unknown, fallback: number) => (typeof v === 'number' && v > 0 ? v : fallback)
 
 // Compacts, then saves the summary as the handoff. Silent unless the compaction was vetoed.
-async function compactNow($: EngineInterface, path: string, reason: string): Promise<void> {
+// Resolves whether a handoff was saved.
+async function compactNow($: EngineInterface, path: string, reason: string): Promise<boolean> {
   const r = await $.session.compact({ instructions: handoffInstructions(reason) })
   if ('skip' in r) {
     $.ui.toast(`ticket-compact skipped: ${r.skip}`)
-    return
+    return false
   }
   const summary = r.messages[0]?.text ?? ''
-  if (summary !== '') await $.fs.write(path, `# Handoff (${reason})\n\n${summary}\n`)
+  if (summary === '') return false
+  await $.fs.write(path, `# Handoff (${reason})\n\n${summary}\n`)
+  return true
+}
+
+// Compacts once the session has settled, outside any hook's turn; `settled` runs either way.
+function compactSoon($: EngineInterface, path: string, reason: string, settled: () => void): void {
+  $.clock.after(SETTLE_MS, () => {
+    compactNow($, path, reason).then(settled, () => {
+      settled()
+      $.ui.status('ticket-compact: compaction failed')
+    })
+  })
 }
 
 // The session's auto-compact window when it is smaller than the model's window, else undefined.
@@ -67,11 +89,29 @@ async function compactWindow($: EngineInterface): Promise<number | undefined> {
   return raw !== undefined && raw < u.context.window ? raw : undefined
 }
 
+// The branch checked out in the session root, or undefined (not a repo, git missing).
+async function branch($: EngineInterface): Promise<string | undefined> {
+  try {
+    const r = await $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd: await $.session.root(), timeoutMs: 5000 })
+    const name = r.stdout.trim()
+    return r.exitCode === 0 && name !== '' ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Where the handoff goes: `~/` from HOME, a relative folder from the project root.
 async function handoffDir($: EngineInterface, dir: string): Promise<string> {
   if (dir.startsWith('/')) return dir
   if (dir.startsWith('~/')) return `${(await $.env.get('HOME')) ?? ''}/${dir.slice(2)}`
   return `${await $.session.root()}/${dir}`
+}
+
+// The handoff file for this session, its folder ignoring itself so handoffs stay out of git.
+async function handoffPath($: EngineInterface, dir: string): Promise<string> {
+  const base = await handoffDir($, dir)
+  if (!(await $.fs.exists(`${base}/.gitignore`))) await $.fs.write(`${base}/.gitignore`, '*\n')
+  return `${base}/handoff-${(await $.session.id()).slice(0, 8)}.md`
 }
 
 // Builds live in the plugin's store, keyed by session, so a reload or a resumed session
@@ -103,11 +143,16 @@ export const register: Register = (on, options) => {
 
   let pending = false
   let ticket: string | undefined
+  let switched: string | undefined
   // A headless run (`claude -p`, cron) is not worth a handoff: stay out.
   let interactive = true
 
   on('session.start', async ($, e, next) => {
     interactive = e.isInteractive
+    await $.command.register({
+      name: NEXT_JOB,
+      description: 'Switching to another job: compact now and save the handoff file',
+    })
     // Drop builds other sessions left behind.
     const now = await $.clock.now()
     for (const key of await $.store.keys()) {
@@ -118,12 +163,38 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    // The main conversation's own close or switch only: a subagent closing an issue or
+    // checking out a branch mid-build is not the end of this session's job.
+    const main = e.agentId === undefined
+    const before = main && SWITCH.test(e.command) ? await branch($) : undefined
     const ran = await next(e)
-    // The main conversation's own close only: a subagent closing an issue mid-build is not
-    // the end of this session's ticket.
-    const closed = e.agentId === undefined ? CLOSE.exec(e.command) : null
+    const closed = main ? CLOSE.exec(e.command) : null
     if (closed && ran.deny === undefined && ran.isError !== true) ticket = `ticket #${closed[1]} closed`
+    if (before !== undefined) {
+      const after = await branch($)
+      if (after !== undefined && after !== before) switched = `switched from ${before} to ${after}`
+    }
     return ran
+  })
+
+  // /next-job: the person says the job is switching. Compacts right after the command, under
+  // the same rules (the engine refuses a compaction inside the command's own run).
+  on('command.run', { command: NEXT_JOB }, async $ => {
+    if (!interactive) return { text: 'ticket-compact: headless session, nothing compacted' }
+    if (pending) return { text: 'ticket-compact: a compaction is already running' }
+    if (await building($)) {
+      return { text: 'ticket-compact: HCF plan build running, compaction held until its ticket is closed (/compact by hand still runs)' }
+    }
+    const tokens = (await $.session.usage()).context.tokens ?? 0
+    if (tokens < floor) {
+      return { text: `ticket-compact: context at ${Math.round(tokens / 1000)}k, under the ${floor / 1000}k floor: nothing to compact` }
+    }
+    const path = await handoffPath($, dir)
+    pending = true
+    compactSoon($, path, 'job switch (/next-job)', () => {
+      pending = false
+    })
+    return { text: `ticket-compact: compacting for the next job, handoff to ${path}` }
   })
 
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
@@ -155,8 +226,11 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined) return done
 
     // A ticket closed in this turn counts for this turn only, and ends a build.
+    // A branch switch likewise, but it does not end a build.
     const closedTicket = ticket
+    const switchedJob = switched
     ticket = undefined
+    switched = undefined
     const finished = e.isAborted ? undefined : closedTicket
     const build = await building($)
     if (build && finished !== undefined) await $.store.delete(await buildKey($))
@@ -169,9 +243,9 @@ export const register: Register = (on, options) => {
     const tokens = (await $.session.usage()).context.tokens ?? 0
     if (tokens < floor) return done
 
-    let reason = finished
+    // Mid-build: no switch or ceiling handoff; the build's own ticket end compacts.
+    let reason = finished ?? (build ? undefined : switchedJob)
     if (reason === undefined) {
-      // Mid-build: no ceiling handoff; the build's own ticket end compacts.
       if (build) return done
       const window = await compactWindow($)
       const ceiling = window === undefined ? ceilingSet : Math.max(floor, Math.min(ceilingSet, window - WINDOW_MARGIN))
@@ -179,22 +253,10 @@ export const register: Register = (on, options) => {
       reason = `context at ${Math.round(tokens / 1000)}k tokens`
     }
 
-    const base = await handoffDir($, dir)
-    // Keep handoffs out of git: the folder ignores itself.
-    if (!(await $.fs.exists(`${base}/.gitignore`))) await $.fs.write(`${base}/.gitignore`, '*\n')
-    const path = `${base}/handoff-${(await $.session.id()).slice(0, 8)}.md`
-    const why = reason
+    const path = await handoffPath($, dir)
     pending = true
-    $.clock.after(SETTLE_MS, () => {
-      compactNow($, path, why).then(
-        () => {
-          pending = false
-        },
-        () => {
-          pending = false
-          $.ui.status('ticket-compact: compaction failed')
-        },
-      )
+    compactSoon($, path, reason, () => {
+      pending = false
     })
     return done
   })

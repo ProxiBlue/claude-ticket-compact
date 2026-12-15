@@ -12,12 +12,18 @@ type World = {
   writes: Record<string, string>
   toasts: string[]
   clock: ReturnType<typeof mock.clock>
+  // The branch `git rev-parse --abbrev-ref HEAD` answers, read in turn; the last repeats.
+  branches: string[]
+  gitRuns: { argv: readonly string[]; cwd?: string }[]
 }
 
 // The engine beneath the plugin: usage, files, compaction and prompts, all in memory.
 function world(on: On, tokens: number, compactWindow?: number, store?: Record<string, unknown>): World {
   const clock = mock.clock(on, { now: 1_000 })
-  const w: World = { tokens, compactWindow, submits: [], userContext: [], compacts: [], writes: {}, toasts: [], clock }
+  const w: World = {
+    tokens, compactWindow, submits: [], userContext: [], compacts: [], writes: {}, toasts: [], clock,
+    branches: ['main'], gitRuns: [],
+  }
   mock.store(on, store)
   on('session.usage', (_, e) => ({
     value: {
@@ -64,6 +70,12 @@ function world(on: On, tokens: number, compactWindow?: number, store?: Record<st
   })
   on('ui.status', () => ({ value: undefined }))
   on('tool.call', () => ({ result: {} }) as never)
+  on('process.run', (_, e) => {
+    w.gitRuns.push({ argv: e.argv, cwd: e.init?.cwd })
+    const stdout = `${w.branches.length > 1 ? w.branches.shift() : w.branches[0]}\n`
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
   return w
 }
 
@@ -263,4 +275,150 @@ test('which compactions a build holds', async () => {
   expect(holdsCompaction('auto', undefined, false, 300_000, 1_000_000)).toBe(false)
   expect(holdsCompaction('auto', undefined, true, 800_000, 1_000_000)).toBe(false)
   expect(holdsCompaction('auto', undefined, true, 170_000, 200_000)).toBe(false)
+})
+
+// Job switch (0.8.0): tickets are rarely closed in the session that works them, so a switch
+// to another job compacts too, and the new job starts fresh.
+
+test('a branch change in the main conversation compacts', async ($, on) => {
+  const w = world(on, 150_000)
+  w.branches = ['main', 'ticket-12']
+
+  await $.tool.call({ tool: 'Bash', command: 'git checkout ticket-12' } as never)
+  await $.turn.complete(turn('On ticket-12 now.'))
+  await after(w)
+
+  // The branch is read in the session root, before and after the call.
+  expect(w.gitRuns.map(r => r.argv.join(' '))).toEqual([
+    'git rev-parse --abbrev-ref HEAD',
+    'git rev-parse --abbrev-ref HEAD',
+  ])
+  expect(w.gitRuns[0]?.cwd).toBe('/proj')
+  expect(w.compacts).toHaveLength(1)
+  expect(w.compacts[0]).toContain('switched from main to ticket-12')
+  expect(w.writes[HANDOFF]).toContain('switched from main to ticket-12')
+})
+
+test('git switch counts too', async ($, on) => {
+  const w = world(on, 150_000)
+  w.branches = ['ticket-12', 'ticket-13']
+
+  await $.tool.call({ tool: 'Bash', command: 'git fetch && git switch -c ticket-13' } as never)
+  await $.turn.complete(turn('Branched.'))
+  await after(w)
+
+  expect(w.compacts[0]).toContain('switched from ticket-12 to ticket-13')
+})
+
+test('restoring a file with checkout is not a job switch', async ($, on) => {
+  const w = world(on, 150_000)
+
+  await $.tool.call({ tool: 'Bash', command: 'git checkout -- hooks/register.ts' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'git checkout main' } as never)
+  await $.turn.complete(turn('Restored the file.'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('a Bash call with no checkout or switch reads no branch', async ($, on) => {
+  const w = world(on, 150_000)
+
+  await $.tool.call({ tool: 'Bash', command: 'git status' } as never)
+  expect(w.gitRuns).toHaveLength(0)
+})
+
+test("a subagent's checkout is not this session's job switch", async ($, on) => {
+  const w = world(on, 150_000)
+  w.branches = ['main', 'worker-branch']
+
+  await $.tool.call({ tool: 'Bash', command: 'git checkout worker-branch', agentId: 'worker-1' } as never)
+  await $.turn.complete(turn('Worker done.'))
+  await after(w)
+
+  expect(w.gitRuns).toHaveLength(0)
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('a branch switch mid-build is held until the ticket is closed', async ($, on) => {
+  const w = world(on, 150_000)
+  w.branches = ['main', 'feature']
+
+  await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate', args: 'my-plan' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'git checkout feature' } as never)
+  await $.turn.complete(turn('Batch 1 on feature.'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('a branch switch below the floor does nothing, and does not fire later', async ($, on) => {
+  const w = world(on, 50_000)
+  w.branches = ['main', 'ticket-3']
+
+  await $.tool.call({ tool: 'Bash', command: 'git checkout ticket-3' } as never)
+  await $.turn.complete(turn('On ticket-3.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+
+  w.tokens = 150_000
+  await $.turn.complete(turn('Working.'))
+  await after(w)
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('/next-job compacts right after the command and writes the handoff', async ($, on) => {
+  const w = world(on, 150_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: true })
+
+  const out = await $.command.run({ command: 'next-job' })
+  await after(w)
+
+  expect(w.compacts).toHaveLength(1)
+  expect(w.compacts[0]).toContain('job switch (/next-job)')
+  expect(w.writes['/proj/.handoffs/.gitignore']).toBe('*\n')
+  expect(w.writes[HANDOFF]).toContain('job switch (/next-job)')
+  expect(w.writes[HANDOFF]).toContain('Done: shipped the mod. Next: ticket 6.')
+  expect(out.text).toContain('.handoffs/handoff-abcdef12.md')
+  // No prompt of its own: only the command's line shows.
+  expect(w.submits).toHaveLength(0)
+})
+
+test('/next-job below the floor does nothing and says so', async ($, on) => {
+  const w = world(on, 50_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: true })
+
+  const out = await $.command.run({ command: 'next-job' })
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+  expect(w.writes[HANDOFF]).toBeUndefined()
+  expect(out.text).toContain('50k')
+})
+
+test('/next-job mid-build is held and says so', async ($, on) => {
+  const w = world(on, 300_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: true })
+  await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate' } as never)
+
+  const out = await $.command.run({ command: 'next-job' })
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+  expect(out.text).toContain('HCF plan build')
+})
+
+test('/next-job while a compaction is pending does not compact twice', async ($, on) => {
+  const w = world(on, 300_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: true })
+
+  await $.turn.complete(turn('Big context.'))
+  await $.command.run({ command: 'next-job' })
+  await after(w)
+
+  expect(w.compacts).toHaveLength(1)
 })

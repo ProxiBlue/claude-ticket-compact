@@ -1,7 +1,7 @@
 {
   "name": "ticket-compact",
-  "version": "0.7.0",
-  "description": "Compacts a Claude Code session when a ticket is done or the context gets big: silently, saving the compaction summary as a handoff file.",
+  "version": "0.8.0",
+  "description": "Compacts a Claude Code session when a ticket is closed, you switch jobs or the context gets big: silently, saving the compaction summary as a handoff file.",
   "author": {
     "name": "Lucas van Staden / Proxiblue",
     "url": "https://www.proxiblue.com.au"
