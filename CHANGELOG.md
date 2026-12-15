@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (2026-12-15)
+
+- A ticket is done only when it is closed (`gh issue close` in the main conversation). A `TICKET DONE` line is no longer a trigger: a session wrote one after only planning a ticket and compacted mid-ticket.
+- An HCF plan build stays held until its ticket is closed, not when the model says the build is done.
+- Tests: 13.
+
 ## 0.6.0 (2026-12-14)
 
 - Silent handoff. No turn of its own any more: the mod compacts with the handoff sections (Done, Decisions, Next, Open) as the summary instructions, and saves the summary as the handoff file. Nothing shows in the transcript, and the full-context handoff turn is no longer spent.

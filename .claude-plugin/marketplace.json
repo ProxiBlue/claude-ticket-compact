@@ -9,7 +9,7 @@
       "name": "ticket-compact",
       "source": "./",
       "description": "Compacts a Claude Code session when a ticket is done or the context gets big, with a handoff file kept across the compaction",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "license": "Apache-2.0",
       "keywords": ["mod", "compact", "context", "tokens", "handoff", "usage-limits"]
     }

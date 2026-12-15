@@ -77,10 +77,11 @@ async function after(w: World): Promise<void> {
 
 const HANDOFF = '/proj/.handoffs/handoff-abcdef12.md'
 
-test('a TICKET DONE line compacts with no turn of its own and saves the summary as the handoff', async ($, on) => {
+test('closing the ticket compacts with no turn of its own and saves the summary as the handoff', async ($, on) => {
   const w = world(on, 150_000)
 
-  await $.turn.complete(turn('All done.\n\n**TICKET DONE #5: shipped the mod**'))
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 5' } as never)
+  await $.turn.complete(turn('Closed #5: shipped the mod.'))
   await after(w)
 
   // Nothing in the transcript: no prompt of its own, no toast.
@@ -88,10 +89,10 @@ test('a TICKET DONE line compacts with no turn of its own and saves the summary 
   expect(w.toasts).toHaveLength(0)
 
   expect(w.compacts).toHaveLength(1)
-  expect(w.compacts[0]).toContain('TICKET DONE #5: shipped the mod')
+  expect(w.compacts[0]).toContain('ticket #5 closed')
   expect(w.compacts[0]).toContain('Decisions')
   expect(w.writes['/proj/.handoffs/.gitignore']).toBe('*\n')
-  expect(w.writes[HANDOFF]).toContain('TICKET DONE #5: shipped the mod')
+  expect(w.writes[HANDOFF]).toContain('ticket #5 closed')
   expect(w.writes[HANDOFF]).toContain('Done: shipped the mod. Next: ticket 6.')
   expect(w.writes[HANDOFF]).not.toContain('kept tail')
 
@@ -100,11 +101,24 @@ test('a TICKET DONE line compacts with no turn of its own and saves the summary 
   expect(w.userContext.at(-1) ?? []).toHaveLength(0)
 })
 
+test('a TICKET DONE line is not a close: a ticket is done only when it is closed', async ($, on) => {
+  // Lucas 2026-12-15: lcd wrote TICKET DONE after only planning an upgrade ticket, and the
+  // session compacted mid-ticket. Only the close ends a ticket.
+  const w = world(on, 150_000)
+
+  await $.turn.complete(turn('Plan written.\n\nTICKET DONE #12: upgrade planned'))
+  await after(w)
+
+  expect(w.compacts).toHaveLength(0)
+  expect(w.writes[HANDOFF]).toBeUndefined()
+})
+
 test('a vetoed compaction writes no handoff and says why', async ($, on) => {
   const w = world(on, 150_000)
   w.skip = 'a PreCompact hook blocked it'
 
-  await $.turn.complete(turn('TICKET DONE #5: shipped'))
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 5' } as never)
+  await $.turn.complete(turn('Closed.'))
   await after(w)
 
   expect(w.writes[HANDOFF]).toBeUndefined()
@@ -140,7 +154,8 @@ test('a headless session (claude -p) is left alone', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   await $.session.start({ cwd: '/proj', surface: null, isInteractive: false })
-  await $.turn.complete(turn('TICKET DONE #1: done'))
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 1' } as never)
+  await $.turn.complete(turn('Closed.'))
   await after(w)
 
   expect(w.compacts).toHaveLength(0)
@@ -158,8 +173,10 @@ test('the configured ceiling holds when the window is larger', async ($, on) => 
 test('a second trigger while a compaction is pending does not compact twice', async ($, on) => {
   const w = world(on, 300_000)
 
-  await $.turn.complete(turn('TICKET DONE #1: one'))
-  await $.turn.complete(turn('TICKET DONE #2: two'))
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 1' } as never)
+  await $.turn.complete(turn('Closed one.'))
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 2' } as never)
+  await $.turn.complete(turn('Closed two.'))
   await after(w)
 
   expect(w.compacts).toHaveLength(1)
@@ -167,7 +184,7 @@ test('a second trigger while a compaction is pending does not compact twice', as
 
 const HOUR = 60 * 60 * 1000
 
-test('a plan build holds the ceiling until its ticket is done', async ($, on) => {
+test('a plan build holds the ceiling until its ticket is closed', async ($, on) => {
   const w = world(on, 300_000, 250_000)
 
   await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate', args: 'my-plan' } as never)
@@ -181,9 +198,15 @@ test('a plan build holds the ceiling until its ticket is done', async ($, on) =>
   await after(w)
   expect(w.compacts).toHaveLength(0)
 
+  // Built but not closed: still the ticket's run, still held.
   await $.turn.complete(turn('ALL_TASKS_COMPLETE\n\nTICKET DONE #9: plan built'))
   await after(w)
-  expect(w.compacts[0]).toContain('TICKET DONE #9: plan built')
+  expect(w.compacts).toHaveLength(0)
+
+  await $.tool.call({ tool: 'Bash', command: 'gh issue close 9' } as never)
+  await $.turn.complete(turn('Closed #9.'))
+  await after(w)
+  expect(w.compacts[0]).toContain('ticket #9 closed')
 })
 
 test('a typed wrapper command naming plan-orchestrate starts a build', async ($, on) => {

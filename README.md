@@ -20,9 +20,10 @@ Compacting by hand works, but I forget, and the model can't run `/compact` itsel
 
 At the end of each main turn the mod checks for a trigger:
 
-- the turn closed a GitHub issue (`gh issue close N`), or
-- the answer has a line starting `TICKET DONE` (for work that ends without closing an issue), or
+- the turn closed a GitHub issue (`gh issue close N`, in the main conversation), or
 - the context is past the ceiling (250k by default).
+
+A ticket is done only when it is closed. The model saying it is done ("TICKET DONE", "all tasks complete") is not a trigger: a session that only planned a ticket would otherwise compact in the middle of it.
 
 A finished ticket only counts once the context is at least 100k. Below that, the summary call costs more than it saves.
 
@@ -41,7 +42,7 @@ A [HCF](https://github.com/markshust/hcf) plan build runs for many turns, and cl
 
 - A build starts with `plan-orchestrate`: a Skill call, a typed `/hcf:plan-orchestrate`, or a wrapper command that names it (`/ralph-wiggum:loop "plan-orchestrate <plan>"`).
 - While it runs, the ceiling trigger is off, and Claude Code's own auto-compaction (and its precompute) is skipped for the main conversation.
-- It ends with its ticket: `gh issue close N` in the main conversation, or a `TICKET DONE` line. Then the normal compaction and handoff run. A worker closing a sub-issue doesn't end it.
+- It ends when its ticket is closed: `gh issue close N` in the main conversation. A finished build that is not closed yet is still held. Then the normal compaction and handoff run. A worker closing a sub-issue doesn't end it.
 - `/compact` typed by hand still runs, and so do workers' own compactions.
 - Near the model's limit (80% of the window) the hold gives way, because a skipped compaction there fails the request.
 - A build not seen for 12 hours counts as abandoned. The mark lives in the plugin's store, so it survives `/reload-plugins` and a resumed session.
@@ -81,7 +82,6 @@ When your session's auto-compact window is smaller than the model's window, the 
 ## Works well with
 
 - A smaller auto-compact window, for example `"autoCompactWindow": 250000` in `~/.claude/settings.json`. The default for 1M-context models is near 400k.
-- A rule in your `CLAUDE.md` along the lines of: "End a finished ticket or task with a line `TICKET DONE #N: <one line>`."
 - Plan files and handover notes on disk, so the facts a compaction drops still exist somewhere.
 
 ## Cost

@@ -7,10 +7,10 @@ import type { EngineInterface, Register } from 'claude-code'
 // 3. The summary is saved as the handoff file; it is already the context, so nothing is
 //    handed back.
 
-// A ticket is done when it is closed on GitHub, or when the answer has a line starting
-// "TICKET DONE" (for work that ends without closing an issue). Markdown around it is fine.
+// A ticket is done only when it is closed: `gh issue close` in the main conversation. Never
+// on the model's own word (Lucas 2026-12-15: a session wrote "TICKET DONE" after only
+// planning a ticket and compacted mid-ticket). Between closes, only the ceiling compacts.
 const CLOSE = /\bgh\s+issue\s+close\s+#?(\d+)/
-const MARKER = /^[\s>*_`#-]*(TICKET DONE\b[^\n]*)/m
 
 // The ceiling stays this far under the session's auto-compact window, so the handoff runs
 // at the end of a turn before auto-compaction cuts in mid-turn without one.
@@ -20,7 +20,7 @@ const SETTLE_MS = 1500
 
 // An HCF plan build runs for many turns; its context must not be cleared part way (owner
 // rule). A build starts with plan-orchestrate (a Skill call, or a typed slash command,
-// ralph-wiggum's wrapper included) and ends with its ticket: TICKET DONE or gh issue close.
+// ralph-wiggum's wrapper included) and ends when its ticket is closed (gh issue close).
 // While it runs, the ceiling trigger and Claude Code's own auto-compaction are held.
 const BUILD = /\bplan-orchestrate\b/
 // A build with no sign of life for this long is taken as abandoned.
@@ -157,7 +157,7 @@ export const register: Register = (on, options) => {
     // A ticket closed in this turn counts for this turn only, and ends a build.
     const closedTicket = ticket
     ticket = undefined
-    const finished = e.isAborted ? undefined : (closedTicket ?? MARKER.exec(e.answer)?.[1])
+    const finished = e.isAborted ? undefined : closedTicket
     const build = await building($)
     if (build && finished !== undefined) await $.store.delete(await buildKey($))
     if (!interactive) return done
