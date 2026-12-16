@@ -422,3 +422,88 @@ test('/next-job while a compaction is pending does not compact twice', async ($,
 
   expect(w.compacts).toHaveLength(1)
 })
+
+const MIN = 60 * 1000
+const userTurn = (id: string) => ({ text: 'go on', turnId: id })
+
+test('a main session idle 50 min compacts before the prompt cache expires', async ($, on) => {
+  // host-tickets #26: 29 idle-past-1h misses re-wrote 6.7M tokens in a day.
+  const w = world(on, 150_000)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+
+  await $.turn.complete(turn('Here is the plan.'))
+  await w.clock.advance(49 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(0)
+
+  await w.clock.advance(1 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(1)
+  expect(w.compacts[0]).toContain('idle 50 min')
+  expect(w.writes[HANDOFF]).toContain('idle 50 min')
+  expect(w.submits).toHaveLength(0)
+})
+
+test('a new main turn stops the idle timer and the next turn end restarts it', async ($, on) => {
+  const w = world(on, 150_000)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+
+  await $.turn.complete(turn('First.'))
+  await w.clock.advance(40 * MIN)
+  await $.turn.start(userTurn('t2'))
+  await w.clock.advance(20 * MIN)
+  await w.clock.settle()
+  // A turn running past the mark is not idle.
+  expect(w.compacts).toHaveLength(0)
+
+  await $.turn.complete(turn('Second.'))
+  await w.clock.advance(49 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(0)
+  await w.clock.advance(1 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(1)
+})
+
+test("a subagent's turn does not touch the idle timer", async ($, on) => {
+  const w = world(on, 150_000)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+
+  await $.turn.complete(turn('Main done.'))
+  await w.clock.advance(30 * MIN)
+  await $.turn.start({ text: 'work', turnId: 'a1', agentId: 'agent-1' })
+  await $.turn.complete({ ...turn('Sub done.'), agentId: 'agent-1' } as never)
+  await w.clock.advance(20 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(1)
+})
+
+test('an idle session below the floor is left alone', async ($, on) => {
+  const w = world(on, 60_000)
+
+  await $.turn.complete(turn('Small.'))
+  await w.clock.advance(120 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('an idle session mid-build is held', async ($, on) => {
+  const w = world(on, 150_000)
+
+  await $.tool.call({ tool: 'Skill', skill: 'hcf:plan-orchestrate' } as never)
+  await $.turn.complete(turn('Batch 1 done.'))
+  await w.clock.advance(60 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(0)
+})
+
+test('idleMin 0 turns the idle trigger off', { options: { idleMin: 0 } }, async ($, on) => {
+  const w = world(on, 150_000)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: true })
+  await $.turn.complete(turn('Done for now.'))
+  await w.clock.advance(120 * MIN)
+  await w.clock.settle()
+  expect(w.compacts).toHaveLength(0)
+})

@@ -24,6 +24,8 @@ At the end of each main turn the mod checks for a trigger:
 - the turn switched jobs: the main conversation's `git checkout` or `git switch` changed the branch in the project root (`git checkout -- file` doesn't count, nor does a subagent's checkout), or
 - the context is past the ceiling (250k by default).
 
+And one more, off the turn's end: the session sits idle 50 minutes (`idleMin`). The prompt cache lives an hour; a prompt after that re-writes the whole context at the cache-write price. Compacting just before reads the warm cache once, so the return re-writes only the summary. A new turn stops the timer.
+
 A ticket is done only when it is closed. The model saying it is done ("TICKET DONE", "all tasks complete") is not a trigger: a session that only planned a ticket would otherwise compact in the middle of it.
 
 Tickets are rarely closed in the session that works them, so a job switch compacts too, and the next job starts fresh. Switching jobs without a branch change? Type `/next-job`: it compacts right after the command and saves the handoff file. Below the floor or mid-build it says so and leaves the session alone.
@@ -78,6 +80,7 @@ Set these in the install dialog, or in `/config`:
 |---|---|---|
 | `handoffDir` | `.handoffs` | Where handoff files go: relative to the project root, absolute, or `~/...`. The mod puts a `.gitignore` in the folder, so handoffs stay out of git. Don't point it inside `.claude/`: that is a protected path, so every handoff write would ask for approval. |
 | `ceilingK` | `250` | Hand off and compact when the context passes this many thousand tokens. |
+| `idleMin` | `50` | Compact a main session idle this many minutes, before the 1h prompt cache expires. `0` turns it off. |
 | `floorK` | `100` | A finished ticket only triggers a handoff from this many thousand tokens up. |
 
 When your session's auto-compact window is smaller than the model's window, the mod keeps its ceiling 50k under that window. The handoff then runs at the end of a turn, before Claude Code's own auto-compaction cuts in mid-turn without one.

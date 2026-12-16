@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 (2026-12-16)
+
+- Idle trigger: a main session idle `idleMin` minutes (default 50) compacts silently, before the 1h prompt cache expires. Coming back after the TTL otherwise re-writes the whole context at the cache-write price (host 24h: 29 such misses, 6.7M write tokens). Armed at each main turn end, stopped when the next main turn starts; subagent turns don't touch it.
+- Same rules as the other triggers: 100k floor, interactive only, one at a time, held mid HCF build. `idleMin: 0` turns it off.
+- Tests: 30.
+
 ## 0.8.0 (2026-12-15)
 
 - Compacts on a job switch, since tickets are rarely closed in the session that works them:

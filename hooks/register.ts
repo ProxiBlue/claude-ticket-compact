@@ -27,6 +27,13 @@ const WINDOW_MARGIN = 50_000
 // The compaction waits this long after the turn ends, so it runs on an idle session.
 const SETTLE_MS = 1500
 
+// Idle trigger (Lucas 2026-12-16, host-tickets #26): a main session left idle past the 1h
+// prompt-cache TTL re-writes its whole context at 2x input price on the next prompt (24h host
+// data: 29 such misses, 6.7M write tokens). Compacting just before the TTL runs out reads the
+// still-warm cache once, so the return re-writes only the summary. Armed at the end of each
+// main turn, cancelled when the next main turn starts.
+const IDLE_DEFAULT_MIN = 50
+
 // An HCF plan build runs for many turns; its context must not be cleared part way (owner
 // rule). A build starts with plan-orchestrate (a Skill call, or a typed slash command,
 // ralph-wiggum's wrapper included) and ends when its ticket is closed (gh issue close).
@@ -134,11 +141,22 @@ async function building($: EngineInterface): Promise<boolean> {
   return false
 }
 
+// The idle compaction: same rules as the other triggers (floor, held mid-build), so a small
+// or building session is left alone. Resolves whether it compacted.
+async function idleCompact($: EngineInterface, dir: string, floor: number, idleMs: number): Promise<boolean> {
+  if (await building($)) return false
+  const tokens = (await $.session.usage()).context.tokens ?? 0
+  if (tokens < floor) return false
+  return compactNow($, await handoffPath($, dir), `idle ${Math.round(idleMs / 60_000)} min, prompt cache about to expire`)
+}
+
 export const register: Register = (on, options) => {
   // The context re-read on every call is most of a session's token use.
   const ceilingSet = num(options.ceilingK, 250) * 1000
   // Below this a finished ticket is not worth a summary call.
   const floor = num(options.floorK, 100) * 1000
+  // 0 turns the idle trigger off.
+  const idleMs = (typeof options.idleMin === 'number' && options.idleMin >= 0 ? options.idleMin : IDLE_DEFAULT_MIN) * 60_000
   const dir = typeof options.handoffDir === 'string' && options.handoffDir !== '' ? options.handoffDir : '.handoffs'
 
   let pending = false
@@ -146,6 +164,15 @@ export const register: Register = (on, options) => {
   let switched: string | undefined
   // A headless run (`claude -p`, cron) is not worth a handoff: stay out.
   let interactive = true
+  // The idle timer, and whether a main turn runs now (a background task's turn starts with
+  // no prompt, so the timer is stopped at turn.start, not at prompt.submit).
+  let idle: { cancel: () => void } | undefined
+  let busy = false
+
+  const stopIdle = () => {
+    idle?.cancel()
+    idle = undefined
+  }
 
   on('session.start', async ($, e, next) => {
     interactive = e.isInteractive
@@ -221,9 +248,35 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      busy = true
+      stopIdle()
+    }
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId !== undefined) return done
+    busy = false
+    stopIdle()
+    if (interactive && idleMs > 0) {
+      idle = $.clock.after(idleMs, () => {
+        idle = undefined
+        if (busy || pending) return
+        pending = true
+        idleCompact($, dir, floor, idleMs).then(
+          () => {
+            pending = false
+          },
+          () => {
+            pending = false
+            $.ui.status('ticket-compact: idle compaction failed')
+          },
+        )
+      })
+    }
 
     // A ticket closed in this turn counts for this turn only, and ends a build.
     // A branch switch likewise, but it does not end a build.

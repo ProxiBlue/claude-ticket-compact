@@ -1,7 +1,7 @@
 {
   "name": "ticket-compact",
-  "version": "0.8.0",
-  "description": "Compacts a Claude Code session when a ticket is closed, you switch jobs or the context gets big: silently, saving the compaction summary as a handoff file.",
+  "version": "0.9.0",
+  "description": "Compacts a Claude Code session when a ticket is closed, you switch jobs, the context gets big or the session sits idle before its prompt cache expires: silently, saving the compaction summary as a handoff file.",
   "author": {
     "name": "Lucas van Staden / Proxiblue",
     "url": "https://www.proxiblue.com.au"
@@ -22,6 +22,12 @@
       "title": "Context ceiling (k tokens)",
       "description": "Hand off and compact when the context passes this many thousand tokens. Held 50k under the session's auto-compact window when that is smaller.",
       "default": 250
+    },
+    "idleMin": {
+      "type": "number",
+      "title": "Idle compaction (minutes)",
+      "description": "Compact a main session idle this long, before the 1h prompt cache expires (from the floor up). 0 turns it off.",
+      "default": 50
     },
     "floorK": {
       "type": "number",
